@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Reddit Multi-Lane Client</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #f4f4f9; color: #333; }
+    header { background: #ff4500; color: white; padding: 15px; text-align: center; }
+    .controls { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin: 15px 0; }
+    .controls input, .controls button {
+      padding: 8px; font-size: 14px; border-radius: 4px; border: 1px solid #ccc;
+    }
+    .controls button { border: none; background: #ff4500; color: white; cursor: pointer; }
+    .lanes { display: flex; flex-wrap: wrap; gap: 15px; padding: 15px; }
+    .lane {
+      background: #fff; flex: 1; min-width: 100%; border-radius: 8px; padding: 10px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1); display: flex; flex-direction: column; max-height: 90vh;
+    }
+    .lane-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .lane-search-sort { display: flex; gap: 6px; margin-bottom: 8px; }
+    .lane-search-sort input, .lane-search-sort select { flex: 1; padding: 6px; font-size: 12px; }
+    .posts { overflow-y: auto; flex: 1; }
+    .post { padding: 8px; border-bottom: 1px solid #eee; }
+    .post h3 { margin: 0; font-size: 14px; color: #007bff; }
+    .post h3 a { text-decoration: none; color: inherit; }
+    .meta { font-size: 12px; color: #666; }
+    .actions { margin-top: 5px; }
+    .actions button {
+      font-size: 12px; padding: 3px 6px; border: none; border-radius: 3px; cursor: pointer;
+    }
+    .save-btn { background: gold; color: #333; }
+    .remove-btn { background: #dc3545; color: white; }
+    .tag {
+      display: inline-block;
+      background: #eee;
+      color: #333;
+      padding: 2px 6px;
+      margin: 2px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📑 Reddit Multi-Lane Client</h1>
+  </header>
+
+  <div class="controls">
+    <input type="text" id="subredditInput" placeholder="Enter subreddit name (e.g. javascript)" />
+    <button id="addLaneBtn">Add Subreddit</button>
+  </div>
+
+  <div class="lanes" id="lanesContainer"></div>
+
+  <script>
+    const lanesContainer = document.getElementById("lanesContainer");
+    const addLaneBtn = document.getElementById("addLaneBtn");
+    const subredditInput = document.getElementById("subredditInput");
+
+    let savedPosts = JSON.parse(localStorage.getItem("savedPosts")) || [];
+    let autoSync = JSON.parse(localStorage.getItem("autoSync")) || false;
+    createSavedLane();
+
+    addLaneBtn.addEventListener("click", () => {
+      const sub = subredditInput.value.trim();
+      if (sub) { createLane(sub); subredditInput.value = ""; }
+    });
+
+    function createLane(subreddit) {
+      if (document.getElementById("lane-" + subreddit)) return;
+      const lane = document.createElement("div");
+      lane.className = "lane"; lane.id = "lane-" + subreddit;
+      lane.innerHTML = `
+        <div class="lane-header">
+          <h2>r/${subreddit}</h2>
+          <div>
+            <button onclick="refreshLane('${subreddit}')">🔄</button>
+            <button onclick="removeLane('${subreddit}')">✖</button>
+          </div>
+        </div>
+        <div class="posts"><div class="loading">Loading...</div></div>
+      `;
+      lanesContainer.appendChild(lane);
+      fetchPosts(subreddit, lane.querySelector(".posts"));
+    }
+
+    function createSavedLane() {
+      if (document.getElementById("lane-saved")) return;
+      const lane = document.createElement("div");
+      lane.className = "lane"; lane.id = "lane-saved";
+      lane.innerHTML = `
+        <div class="lane-header">
+          <h2>⭐ Saved Posts</h2>
+          <div>
+            <button onclick="downloadSaved('json')">⬇ JSON</button>
+            <button onclick="downloadSaved('csv')">⬇ CSV</button>
+            <button onclick="syncToGist()">☁️ Sync</button>
+            <button onclick="restoreFromGist()">🔄 Restore</button>
+            <button id="autoSyncBtn" onclick="toggleAutoSync()">⚡ Auto-Sync: Off</button>
+            <button onclick="viewBackup()">👀 View</button>
+            <button onclick="shareBackup()">📋 Share</button>
+          </div>
+        </div>
+        <div class="lane-search-sort">
+          <input type="text" id="savedSearch" placeholder="🔍 Search saved posts...">
+          <select id="savedSort">
+            <option value="newest">Newest</option>
+            <option value="upvotes">Most Upvotes</option>
+            <option value="comments">Most Comments</option>
+          </select>
+          <select id="tagFilter">
+            <option value="">All Tags</option>
+          </select>
+        </div>
+        <div class="posts" id="savedPostsContainer"></div>
+      `;
+      lanesContainer.appendChild(lane);
+      updateAutoSyncButton();
+      renderSavedPosts();
+    }
+
+    function renderSavedPosts() {
+      const container = document.getElementById("savedPostsContainer");
+      container.innerHTML = "";
+      if (savedPosts.length === 0) {
+        container.innerHTML = `<div class="loading">No saved posts yet.</div>`;
+        return;
+      }
+      let query = document.getElementById("savedSearch")?.value.toLowerCase() || "";
+      let sort = document.getElementById("savedSort")?.value || "newest";
+      let tagFilter = document.getElementById("tagFilter")?.value || "";
+      let filtered = savedPosts.filter(p =>
+        (p.title.toLowerCase().includes(query) || p.author.toLowerCase().includes(query)) &&
+        (tagFilter === "" || (p.tags && p.tags.includes(tagFilter)))
+      );
+      if (sort === "upvotes") filtered.sort((a, b) => b.ups - a.ups);
+      if (sort === "comments") filtered.sort((a, b) => b.num_comments - a.num_comments);
+      filtered.forEach((post, index) => {
+        if (!post.tags) post.tags = [];
+        const el = document.createElement("div");
+        el.className = "post";
+        el.innerHTML = `
+          <h3><a href="https://www.reddit.com${post.permalink}" target="_blank">${post.title}</a></h3>
+          <div class="meta">👍 ${post.ups} | 💬 ${post.num_comments} | 👤 ${post.author}</div>
+          <div class="tags">${post.tags.map(tag => `<span class="tag">${tag}</span>`).join(" ")}</div>
+          <div class="actions">
+            <button class="remove-btn" onclick="removeSavedPost(${index})">❌ Remove</button>
+            <button onclick="addTagToPost(${index})">➕ Add Tag</button>
+          </div>
+        `;
+        container.appendChild(el);
+      });
+      updateTagFilterOptions();
+    }
+
+    function addTagToPost(index) {
+      const tag = prompt("Enter a tag for this post:");
+      if (!tag) return;
+      if (!savedPosts[index].tags) savedPosts[index].tags = [];
+      if (!savedPosts[index].tags.includes(tag)) {
+        savedPosts[index].tags.push(tag);
+      }
+      localStorage.setItem("savedPosts", JSON.stringify(savedPosts));
+      renderSavedPosts();
+      autoSyncToGist();
+    }
+
+    function updateTagFilterOptions() {
+      const tagFilter = document.getElementById("tagFilter");
+      if (!tagFilter) return;
+      const allTags = [...new Set(savedPosts.flatMap(p => p.tags || []))];
+      const current = tagFilter.value;
+      tagFilter.innerHTML = `<option value="">All Tags</option>` +
+        allTags.map(tag => `<option value="${tag}" ${tag === current ? "selected" : ""}>${tag}</option>`).join("");
+    }
+
+    function savePost(post) {
+      if (!savedPosts.find(p => p.id === post.id)) {
+        savedPosts.push(post);
+        localStorage.setItem("savedPosts", JSON.stringify(savedPosts));
+        renderSavedPosts();
+        autoSyncToGist();
+      }
+    }
+
+    function removeSavedPost(index) {
+      savedPosts.splice(index, 1);
+      localStorage.setItem("savedPosts", JSON.stringify(savedPosts));
+      renderSavedPosts();
+      autoSyncToGist();
+    }
+
+    function downloadSaved(format) {
+      if (savedPosts.length === 0) { alert("No saved posts!"); return; }
+      if (format === "json") {
+        const blob = new Blob([JSON.stringify(savedPosts, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = "saved_posts.json"; a.click();
+        URL.revokeObjectURL(url);
+      }
+      if (format === "csv") {
+        const headers = ["Title", "Author", "Upvotes", "Comments", "Link", "Tags"];
+        const rows = savedPosts.map(p => [
+          `"${p.title.replace(/"/g, '""')}"`, p.author, p.ups, p.num_comments,
+          `https://www.reddit.com${p.permalink}`, (p.tags || []).join(";")
+        ]);
+        const csv = [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
+        const blob = new Blob([csv], { type: "text/csv" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = "saved_posts.csv"; a.click();
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    async function syncToGist(silent = false) {
+      if (savedPosts.length === 0) { if (!silent) alert("No saved posts to sync!"); return; }
+      let token = localStorage.getItem("githubToken");
+      if (!token) {
+        token = prompt("Enter your GitHub Personal Access Token (with 'gist' scope):");
+        if (!token) return;
+        localStorage.setItem("githubToken", token);
+      }
+      const gistId = localStorage.getItem("lastGistId");
+      const gistData = {
+        description: "Saved Reddit posts backup",
+        public: false,
+        files: { "saved_posts.json": { content: JSON.stringify(savedPosts, null, 2) } }
+      };
+      try {
+        let res;
+        if (gistId) {
+          res = await fetch(`https://api.github.com/gists/${gistId}`, {
+            method: "PATCH",
+            headers: { "Authorization": "token " + token, "Content-Type": "application/json" },
+            body: JSON.stringify(gistData)
+          });
+        } else {
+          res = await fetch("https://api.github.com/gists", {
+            method: "POST",
+            headers: { "Authorization": "token " + token, "Content-Type": "application/json" },
+            body: JSON.stringify(gistData)
+          });
+        }
+        if (!res.ok) throw new Error("GitHub API error");
+        const data = await res.json();
+        localStorage.setItem("lastGistId", data.id);
+        if (!silent) alert("✅ Synced! " + data.html_url);
+      } catch (err) {
+        if (!silent) alert("❌ Sync failed: " + err.message);
+      }
+    }
+
+    async function restoreFromGist() {
+      let gistUrl = prompt("Enter Gist ID or full URL:");
+      if (!gistUrl) return;
+      const gistId = gistUrl.split("/").pop();
+      try {
+        const res = await fetch(`https://api.github.com/gists/${gistId}`);
+        if (!res.ok) throw new Error("Gist not found");
+        const data = await res.json();
+        if (!data.files["saved_posts.json"]) throw new Error("No saved_posts.json in Gist");
+        savedPosts = JSON.parse(data.files["saved_posts.json"].content);
+        localStorage.setItem("savedPosts", JSON.stringify(savedPosts));
+        renderSavedPosts();
+        alert("✅ Restored from Gist!");
+      } catch (err) { alert("❌ Restore failed: " + err.message); }
+    }
+
+    function toggleAutoSync() {
+      autoSync = !autoSync;
+      localStorage.setItem("autoSync", JSON.stringify(autoSync));
+      updateAutoSyncButton();
+      if (autoSync) alert("✅ Auto-Sync enabled.");
+    }
+
+    function updateAutoSyncButton() {
+      const btn = document.getElementById("autoSyncBtn");
+      if (btn) btn.textContent = `⚡ Auto-Sync: ${autoSync ? "On" : "Off"}`;
+    }
+
+    async function autoSyncToGist() {
+      if (!autoSync) return;
+      await syncToGist(true);
+    }
+
+    function viewBackup() {
+      const gistId = localStorage.getItem("lastGistId");
+      if (!gistId) { alert("❌ No backup found."); return; }
+      window.open(`https://gist.github.com/${gistId}`, "_blank");
+    }
+
+    function shareBackup() {
+      const gistId = localStorage.getItem("lastGistId");
+      if (!gistId) { alert("❌ No backup found."); return; }
+      const gistUrl = `https://gist.github.com/${gistId}`;
+      navigator.clipboard.writeText(gistUrl).then(() => {
+        alert("✅ Link copied:\n" + gistUrl);
+      }).catch(() => {
+        alert("❌ Copy failed:\n" + gistUrl);
+      });
+    }
+
+    async function fetchPosts(subreddit, container) {
+      try {
+        const proxy = "https://corsproxy.io/?";
+
+        // You can change 'hot' → 'top', 'new', or 'rising' if you want
+        const url = `${proxy}https://www.reddit.com/r/${subreddit}/hot.json?limit=15`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("Failed to load subreddit.");
+        const data = await res.json();
+        const posts = data.data.children.map(p => p.data);
+        container.innerHTML = "";
+        posts.forEach(post => {
+          const el = document.createElement("div");
+          el.className = "post";
+          el.innerHTML = `
+            <h3><a href="https://www.reddit.com${post.permalink}" target="_blank">${post.title}</a></h3>
+            <div class="meta">👍 ${post.ups} | 💬 ${post.num_comments} | 👤 ${post.author}</div>
+            <div class="actions"><button class="save-btn" onclick='savePost(${JSON.stringify(post)})'>⭐ Save</button></div>
+          `;
+          container.appendChild(el);
+        });
+      } catch (err) { container.innerHTML = `<div class="error">❌ ${err.message}</div>`; }
+    }
+
+    function refreshLane(subreddit) {
+      const lane = document.getElementById("lane-" + subreddit);
+      if (!lane) return;
+      fetchPosts(subreddit, lane.querySelector(".posts"));
+    }
+
+    function removeLane(subreddit) {
+      document.getElementById("lane-" + subreddit)?.remove();
+    }
+
+    document.addEventListener("input", e => {
+      if (e.target.id === "savedSearch") renderSavedPosts();
+    });
+    document.addEventListener("change", e => {
+      if (e.target.id === "savedSort" || e.target.id === "tagFilter") renderSavedPosts();
+    });
+  </script>
+</body>
+</html>
